@@ -547,6 +547,8 @@ class _FitProblem:
         z_max: float,
         margin: float,
         margin_weight: float,
+        tau_penalty_bounds: tuple[float, float] | None = None,
+        tau_penalty_weight: float = 0.0,
         lower: np.ndarray,
         upper: np.ndarray,
         tau_bounds: tuple[float, float] | None,
@@ -572,6 +574,15 @@ class _FitProblem:
         self.z_max = z_max
         self.margin = margin
         self.margin_weight = margin_weight
+        if tau_penalty_bounds is not None and tau_penalty_weight != 0.0:
+            self.tau_penalty_bounds = (
+                float(tau_penalty_bounds[0]),
+                float(tau_penalty_bounds[1]),
+            )
+            self.tau_penalty_weight = float(tau_penalty_weight)
+        else:
+            self.tau_penalty_bounds = None
+            self.tau_penalty_weight = 0.0
         self.lower = lower
         self.upper = upper
         self.tau_bounds = tau_bounds
@@ -617,26 +628,49 @@ class _FitProblem:
         c_lo, c_hi = _center_positions(p, self.r_slice)
         return self.margin + (c_lo - self.z_min), self.margin - (self.z_max - c_hi)
 
-    def residuals(self, p: np.ndarray) -> np.ndarray:
-        """Return weighted ``[Re; Im]`` residuals plus the two margin penalties.
+    def _tau_penalty_rows(self, tau: np.ndarray) -> np.ndarray:
+        """Return the ``2 * n_groups`` tau-window penalty residual rows.
 
-        Shape ``(2 * n_freq + 2,)``.
+        Branch :math:`i` contributes ``w * max(0, tau_min - tau_i) / tau_min``
+        (below the measured window) and ``w * max(0, tau_i - tau_max) / tau_max``
+        (above it), with :math:`w` the penalty weight. Empty when the penalty
+        is inactive.
+        """
+        n = self.n_groups
+        if self.tau_penalty_bounds is None:
+            return np.empty(0)
+        tau_lo, tau_hi = self.tau_penalty_bounds
+        w = self.tau_penalty_weight
+        out = np.empty(2 * n)
+        out[:n] = w * np.maximum(0.0, tau_lo - tau) / tau_lo
+        out[n:] = w * np.maximum(0.0, tau - tau_hi) / tau_hi
+        return out
+
+    def residuals(self, p: np.ndarray) -> np.ndarray:
+        """Return weighted ``[Re; Im]`` residuals, margin and tau penalties.
+
+        Shape ``(2 * n_freq + 2 + 2 * n_groups,)`` when the tau penalty is
+        active, else ``(2 * n_freq + 2,)``.
         """
         p = np.asarray(p, dtype=float)
+        tau = np.cumsum(p[self.dtau_slice])
         diff = self._forward(p)[-1] - self.z
         m = self.m
-        out = np.empty(2 * m + 2)
+        pen = self._tau_penalty_rows(tau)
+        out = np.empty(2 * m + 2 + pen.size)
         out[:m] = self.w * diff.real
         out[m : 2 * m] = self.w * diff.imag
         pen_lo, pen_hi = self._margin_terms(p)
         out[2 * m] = self.margin_weight * max(0.0, pen_lo)
         out[2 * m + 1] = self.margin_weight * max(0.0, pen_hi)
+        out[2 * m + 2 :] = pen
         return out
 
     def jacobian(self, p: np.ndarray) -> np.ndarray:
         """Return the analytic Jacobian of :meth:`residuals`.
 
-        Shape ``(2 * n_freq + 2, n_params)``.
+        Shape ``(2 * n_freq + 2 + 2 * n_groups, n_params)`` when the tau
+        penalty is active, else ``(2 * n_freq + 2, n_params)``.
         """
         p = np.asarray(p, dtype=float)
         R, tau, s_l, S, D, _ = self._forward(p)
@@ -654,8 +688,10 @@ class _FitProblem:
         J[:, self.dtau_slice] = dz_dtau @ self._tau_chain
 
         m = self.m
+        n = self.n_groups
         w = self.w[:, None]
-        out = np.zeros((2 * m + 2, self.n_params))
+        n_pen = 0 if self.tau_penalty_bounds is None else 2 * n
+        out = np.zeros((2 * m + 2 + n_pen, self.n_params))
         out[:m] = w * J.real
         out[m : 2 * m] = w * J.imag
         pen_lo, pen_hi = self._margin_terms(p)
@@ -665,6 +701,17 @@ class _FitProblem:
             out[2 * m + 1, 0] = self.margin_weight
             out[2 * m + 1, self.r_slice] = self.margin_weight
             out[2 * m + 1, self.head + self.n_groups - 1] = 0.5 * self.margin_weight
+        if self.tau_penalty_bounds is not None:
+            tau_lo, tau_hi = self.tau_penalty_bounds
+            wt = self.tau_penalty_weight
+            lo_active = (tau_lo - tau) > 0.0
+            hi_active = (tau - tau_hi) > 0.0
+            out[2 * m + 2 : 2 * m + 2 + n, self.dtau_slice] = (-wt / tau_lo) * (
+                lo_active[:, None] * self._tau_chain
+            )
+            out[2 * m + 2 + n :, self.dtau_slice] = (wt / tau_hi) * (
+                hi_active[:, None] * self._tau_chain
+            )
         return out
 
     def cost(self, p: np.ndarray) -> float:
@@ -945,6 +992,7 @@ def impedance_fit(
     penalty_weight: float | None = None,
     z_margin_frac: float = 0.0,
     z_margin_abs: float = 0.0,
+    tau_penalty_weight: float = 1.0,
     max_nfev: int | None = None,
     polish: bool = True,
     polish_maxiter: int = 50,
@@ -1013,6 +1061,11 @@ def impedance_fit(
         Soft margin as a fraction of the :math:`Z'` span (see Notes).
     z_margin_abs : float, default 0.0
         Soft margin in Ω; the larger of the two margins is used.
+    tau_penalty_weight : float, default 1.0
+        Weight of the soft penalty that punishes branch time constants
+        :math:`\\tau_i` lying outside the measured frequency window
+        ``tau_bounds_from_frequencies(data.Freq)`` (see Notes). ``0``
+        disables the penalty.
     max_nfev : int, optional
         Maximum function evaluations per restart. ``None`` means
         ``500 * n_params`` (number of optimizer parameters).
@@ -1119,6 +1172,19 @@ def impedance_fit(
     penalty weight is ``penalty_weight`` (or ``penalty_margin_weight``) times
     the median of :math:`w_k |Z_k|`.
 
+    **Frequency-window penalty.** With ``tau_penalty_weight > 0`` (default),
+    each branch :math:`i` adds two soft penalty residuals that punish a
+    characteristic time :math:`\\tau_i` outside the measured window
+    :math:`[\\tau_{\\min}, \\tau_{\\max}]` given by
+    ``tau_bounds_from_frequencies(data.Freq)``:
+    :math:`w_\\tau \\max(0, \\tau_{\\min} - \\tau_i)/\\tau_{\\min}` (apex above
+    :math:`f_{\\max}`) and
+    :math:`w_\\tau \\max(0, \\tau_i - \\tau_{\\max})/\\tau_{\\max}` (apex below
+    :math:`f_{\\min}`), with :math:`w_\\tau` = ``tau_penalty_weight``. Unlike
+    ``tau_bounds``, which hard-bounds the :math:`\\tau_i`, the penalty only
+    adds to the cost, so a branch can still leave the window when the data
+    demand it. Set ``tau_penalty_weight=0`` to disable it.
+
     **Reparameterization.** Capacitances enter as non-negative increments
     :math:`\Delta\tau_i` with :math:`\tau_i = \sum_{j \le i} \Delta\tau_j` and
     :math:`C_i = \tau_i / R_i`, which enforces ordered time constants. The
@@ -1176,6 +1242,12 @@ def impedance_fit(
 
     pw = penalty_weight if penalty_weight is not None else penalty_margin_weight
     margin_weight = pw * float(np.median(np.abs(Y) * W))
+
+    tau_penalty_bounds = (
+        tau_bounds_from_frequencies(X)
+        if tau_penalty_weight != 0 and np.any(X > 0)
+        else None
+    )
 
     head = 3 if complex_fit else 2
     r_slice = slice(head, head + n_groups)
@@ -1311,6 +1383,8 @@ def impedance_fit(
         z_max=z_max,
         margin=margin,
         margin_weight=margin_weight,
+        tau_penalty_bounds=tau_penalty_bounds,
+        tau_penalty_weight=tau_penalty_weight,
         lower=lower,
         upper=upper,
         tau_bounds=resolved_tau_bounds,

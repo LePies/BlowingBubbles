@@ -284,3 +284,112 @@ def test_fit_results_permutes_covariance_to_tau_order():
     np.testing.assert_allclose(fr.standard_errors**2, [1, 2, 3, 5, 4, 7, 6, 9, 8])
     # Backward compatible: no covariance -> attributes are None.
     assert FitResults(res_ls, n, True).covariance is None
+
+
+# --- tau frequency-window penalty ----------------------------------------------
+
+
+def _problem_with_penalty(complex_fit, n, weight=1.0):
+    from blowing_bubbles.scripts.global_minimize import (
+        _FitProblem,
+        tau_bounds_from_frequencies,
+    )
+
+    head = 3 if complex_fit else 2
+    n_params = head + (2 + complex_fit) * n
+    z = IDEAL.get_impedance(FREQ)
+    prob = _FitProblem(
+        FREQ,
+        z,
+        1 / np.abs(z),
+        complex_fit=complex_fit,
+        n_groups=n,
+        z_min=float(z.real.min()),
+        z_max=float(z.real.max()),
+        margin=0.0,
+        margin_weight=1.0,
+        tau_penalty_bounds=tau_bounds_from_frequencies(FREQ),
+        tau_penalty_weight=weight,
+        lower=np.zeros(n_params),
+        upper=np.full(n_params, np.inf),
+        tau_bounds=None,
+        max_nfev=100,
+        polish=False,
+        polish_maxiter=1,
+        constraint_tol=1e-9,
+    )
+    return prob, head, n_params
+
+
+@pytest.mark.parametrize("complex_fit", [True, False])
+def test_tau_penalty_jacobian_matches_finite_differences(complex_fit):
+    from blowing_bubbles.scripts.global_minimize import tau_bounds_from_frequencies
+
+    prob, head, n_params = _problem_with_penalty(complex_fit, 2)
+    tau_lo, tau_hi = tau_bounds_from_frequencies(FREQ)
+    assert tau_lo < 2e-4 < 0.5 < tau_hi  # IDEAL taus are inside the window
+    rng = np.random.default_rng(0)
+    p = rng.uniform(0.5, 1.0, n_params)
+    p[1] = 1e-6
+    # tau = [1e-7, ~100]: below and above the measured window.
+    p[head + 2 : head + 4] = [1e-7, 1e2]
+    r = prob.residuals(p)
+    assert r.shape == (2 * FREQ.size + 2 + 4,)
+    assert r[-4] > 0 and r[-3] == 0 and r[-2] == 0 and r[-1] > 0
+    J = prob.jacobian(p)
+    J_fd = np.empty_like(J)
+    for k in range(n_params):
+        h = 1e-6 * abs(p[k])
+        pp, pm = p.copy(), p.copy()
+        pp[k] += h
+        pm[k] -= h
+        J_fd[:, k] = (prob.residuals(pp) - prob.residuals(pm)) / (2 * h)
+    scale = np.max(np.abs(J_fd), axis=0)
+    assert np.max(np.abs(J - J_fd) / scale) < 1e-5
+
+
+def test_tau_penalty_zero_inside_window_and_disabled_by_weight_zero():
+    from blowing_bubbles.scripts.global_minimize import tau_bounds_from_frequencies
+
+    prob, _head, _n_params = _problem_with_penalty(False, 2)
+    tau_lo, tau_hi = tau_bounds_from_frequencies(FREQ)
+    p = np.array([10.0, 1e-6, 20.0, 50.0, 1e-4, 1e-1])  # taus inside the window
+    assert tau_lo < 1e-4 < 1.1e-1 < tau_hi
+    np.testing.assert_array_equal(prob.residuals(p)[-4:], np.zeros(4))
+    # Weight 0 disables the penalty: no extra rows at all.
+    prob_off, _, _ = _problem_with_penalty(False, 2, weight=0.0)
+    assert prob_off.tau_penalty_bounds is None
+    assert prob_off.residuals(p).shape == (2 * FREQ.size + 2,)
+
+
+def test_tau_penalty_raises_cost_outside_window():
+    from blowing_bubbles.scripts.global_minimize import tau_bounds_from_frequencies
+
+    prob, _head, _n_params = _problem_with_penalty(False, 2)
+    tau_lo, tau_hi = tau_bounds_from_frequencies(FREQ)
+    p_out = np.array([10.0, 1e-6, 20.0, 50.0, 1e-9, 1e3])  # taus outside the window
+    p_in = np.array([10.0, 1e-6, 20.0, 50.0, tau_lo, tau_hi - tau_lo])
+    assert prob.cost(p_out) > prob.cost(p_in)
+
+
+def test_impedance_fit_tau_penalty_default_on_and_recovers_truth():
+    import inspect
+
+    from blowing_bubbles.scripts.global_minimize import tau_bounds_from_frequencies
+
+    assert (
+        inspect.signature(impedance_fit).parameters["tau_penalty_weight"].default == 1.0
+    )
+    eis = _eis(IDEAL.get_impedance(FREQ))
+    res = impedance_fit(
+        eis,
+        n_groups=2,
+        complex_fit=True,
+        initial_parameters=IDEAL,
+        n_restarts=2,
+        seed=0,
+    )
+    tau_lo, tau_hi = tau_bounds_from_frequencies(FREQ)
+    assert np.all(res.parameters.taus >= tau_lo * (1 - 1e-6))
+    assert np.all(res.parameters.taus <= tau_hi * (1 + 1e-6))
+    np.testing.assert_allclose(res.parameters.resistances, [20.0, 50.0], rtol=1e-3)

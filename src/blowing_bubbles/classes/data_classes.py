@@ -693,6 +693,7 @@ class EISData:
         penalty_weight: float | None = None,
         z_margin_frac: float = 0.0,
         z_margin_abs: float = 0.0,
+        tau_penalty_weight: float = 1.0,
         max_nfev: int | None = None,
         polish: bool = True,
         polish_maxiter: int = 50,
@@ -735,6 +736,9 @@ class EISData:
         z_margin_frac, z_margin_abs : float, default 0.0
             Relative (to the :math:`Z'` span) and absolute soft margin on the
             Nyquist constraints; the larger of the two is used.
+        tau_penalty_weight : float, default 1.0
+            Weight of the soft penalty on branch time constants outside the
+            measured frequency window; ``0`` disables it.
         max_nfev : int, optional
             Maximum function evaluations. ``None`` (default) uses
             ``500 * n_params``.
@@ -915,6 +919,7 @@ def quick_fit(
     penalty_weight: float | None = None,
     z_margin_frac: float = 0.0,
     z_margin_abs: float = 0.0,
+    tau_penalty_weight: float = 1.0,
     max_nfev: int | None = None,
     polish: bool = True,
     polish_maxiter: int = 50,
@@ -963,6 +968,9 @@ def quick_fit(
     z_margin_frac, z_margin_abs : float, default 0.0
         Relative (to the :math:`Z'` span) and absolute soft margin on the
         Nyquist constraints; the larger of the two is used.
+    tau_penalty_weight : float, default 1.0
+        Weight of the soft penalty on branch time constants outside the
+        measured frequency window; ``0`` disables it.
     max_nfev : int, optional
         Maximum function evaluations per restart. ``None`` (default) uses
         ``500 * n_params``.
@@ -1022,6 +1030,7 @@ def quick_fit(
         penalty_weight=penalty_weight,
         z_margin_frac=z_margin_frac,
         z_margin_abs=z_margin_abs,
+        tau_penalty_weight=tau_penalty_weight,
         max_nfev=max_nfev,
         polish=polish,
         polish_maxiter=polish_maxiter,
