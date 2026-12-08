@@ -89,6 +89,7 @@ def argmax_residual_in_largest_area_segment(
     residuals_magnitude: np.ndarray,
     segment_ranges: list[tuple[int, int]],
     integrated_areas: list[float],
+    exclude_outer_points: bool = False,
 ) -> tuple[int, int | None]:
     """Return the index of the largest residual in the largest-area segment.
 
@@ -101,6 +102,11 @@ def argmax_residual_in_largest_area_segment(
         :func:`segment_magnitude_integrals`.
     integrated_areas : list of float
         Integrated residual per segment, aligned with ``segment_ranges``.
+    exclude_outer_points : bool, default False
+        Exclude the first and last frequency points (the outer ends of the
+        spectrum) from the search, so a new branch is never seeded there.
+        Ignored when ``residuals_magnitude`` has two points or fewer, where
+        both ends are outer.
 
     Returns
     -------
@@ -115,11 +121,16 @@ def argmax_residual_in_largest_area_segment(
     --------
     segment_magnitude_integrals
     """
+    magnitude = residuals_magnitude
+    if exclude_outer_points and len(residuals_magnitude) > 2:
+        magnitude = residuals_magnitude.copy()
+        magnitude[0] = -np.inf
+        magnitude[-1] = -np.inf
     if not integrated_areas:
-        return int(np.argmax(residuals_magnitude)), None
+        return int(np.argmax(magnitude)), None
     seg_i = int(np.argmax(integrated_areas))
     start, end_idx = segment_ranges[seg_i]
-    local_max = int(np.argmax(residuals_magnitude[start : end_idx + 1]))
+    local_max = int(np.argmax(magnitude[start : end_idx + 1]))
     return start + local_max, seg_i
 
 
@@ -248,6 +259,7 @@ def fit_circuit(
     early_stop: int | None = None,
     selection: str | None = None,
     min_improvement: float = 0.0,
+    exclude_outer_points: bool = False,
 ) -> FitResults:
     r"""Fit the R–CPE ladder with iterative fast branch building (IFBB).
 
@@ -319,6 +331,10 @@ def fit_circuit(
         Minimum relative cost decrease :math:`(c_{old} - c_{new}) / c_{old}`
         required to accept a branch, in every ``selection`` mode. Must lie in
         ``[0, 1)``; ``0.0`` accepts any decrease.
+    exclude_outer_points : bool, default False
+        Never seed a new branch at the first or last frequency point (the
+        outer ends of the spectrum). The largest residual is then searched
+        among the interior frequencies only.
 
     Returns
     -------
@@ -364,7 +380,9 @@ def fit_circuit(
     #. While ``n_groups < rc_groups``, insert a new branch at the frequency where
        the residual magnitude (divided by :math:`|Z_k|` for ``"modulus"``
        weighting) is largest on the segment with greatest
-       :math:`\int |\hat{Z} - Z|\, d\log_{10} f`. The new branch is ideal
+       :math:`\int |\hat{Z} - Z|\, d\log_{10} f`. With ``exclude_outer_points=True``
+       the outer ends of the spectrum are excluded from that search. The new
+       branch is ideal
        (:math:`e = 1`) with :math:`\tau = 1/(2\pi f)` at that frequency and
        :math:`R` equal to 0.6 times the :math:`Z'` span of the segment. Re-fit
        up to three times with different seeds, stopping as soon as the cost does
@@ -404,6 +422,7 @@ def fit_circuit(
             },
             selection=selection,
             min_improvement=min_improvement,
+            exclude_outer_points=exclude_outer_points,
         )
     finally:
         if pool is not None:
@@ -426,6 +445,7 @@ def _fit_circuit_impl(
     fit_kwargs: dict,
     selection: str | None = None,
     min_improvement: float = 0.0,
+    exclude_outer_points: bool = False,
 ) -> FitResults:
     """Run the IFBB expansion for :func:`fit_circuit`.
 
@@ -510,7 +530,7 @@ def _fit_circuit_impl(
             magnitude, log_freq
         )
         arg_max, selected_seg = argmax_residual_in_largest_area_segment(
-            magnitude, segment_ranges, integrated_areas
+            magnitude, segment_ranges, integrated_areas, exclude_outer_points
         )
         freq_add = data.Freq[arg_max]
 
