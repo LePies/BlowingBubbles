@@ -47,7 +47,7 @@ live-tune mode) is included. Install the extra group and launch it:
 
 ```bash
 uv sync --group ui
-streamlit run src/blowing_bubbles/ui/app.py   # or: python -m blowing_bubbles.ui
+uv run streamlit run src/blowing_bubbles/ui/app.py   # or: uv run python -m blowing_bubbles.ui
 ```
 
 ### Windows desktop app
