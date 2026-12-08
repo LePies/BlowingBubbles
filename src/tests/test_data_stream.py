@@ -266,7 +266,12 @@ def test_simple_rs_placeholder_removed():
 def test_quick_fit_defaults_match_impendance_fit(func):
     wrapper = inspect.signature(func).parameters
     core = inspect.signature(global_minimize.impendance_fit).parameters
-    for name in ("z_margin_frac", "inductance_bounds", "weighting"):
+    for name in (
+        "z_margin_frac",
+        "inductance_bounds",
+        "weighting",
+        "tau_penalty_weight",
+    ):
         assert wrapper[name].default == core[name].default
     assert wrapper["z_margin_frac"].default == 0.0
     assert wrapper["inductance_bounds"].default is False

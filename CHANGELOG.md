@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- Soft frequency-window penalty in `impedance_fit` (and the `quick_fit`
+  wrappers): with `tau_penalty_weight > 0` (default `1.0`), each branch adds
+  two penalty residuals that punish a time constant `tau_i` outside the
+  measured window `tau_bounds_from_frequencies(data.Freq)`. Unlike the hard
+  `tau_bounds`, the penalty only adds to the cost. Set `tau_penalty_weight=0`
+  to disable it.
+
 ## 0.2.1 (2026-11-13)
 
 ### Changed
